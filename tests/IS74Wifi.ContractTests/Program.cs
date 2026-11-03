@@ -13,6 +13,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("named-mutex", TestMutexAsync),
     ("http-transport", TestHttpTransportAsync),
     ("local-network-diagnostics", TestLocalNetworkDiagnosticsAsync),
+    ("registration-response-diagnostics", TestRegistrationResponseDiagnosticsAsync),
     ("bounded-http-content", TestBoundedHttpContentAsync),
     ("is74-api", TestIs74ApiAsync),
     ("captive-portal", TestCaptivePortalAsync),
@@ -421,6 +422,42 @@ static async Task TestBoundedHttpContentAsync()
         throw new InvalidOperationException("oversized unknown-length body was accepted");
     }
     catch (ResponseBodyTooLargeException) { }
+}
+
+static async Task TestRegistrationResponseDiagnosticsAsync()
+{
+    using var temp = TempDirectory.Create();
+    var paths = new AppPaths(temp.Path);
+    var logger = new DiagnosticLogger(paths);
+    var replies = new Queue<string>(new[]
+    {
+        "{\"authType\":0,\"confirmType\":5,\"authId\":\"private-auth\",\"message\":\"phone=9123456789 code=4321\",\"success\":false,\"TOKEN\":\"private-token\"}",
+        "{\"authType\":\"private-auth\",\"confirmType\":\"push\"}",
+        "{\"confirmType\":1234,\"error\":\"private-error\"}",
+        "[]", "not-json", "{}"
+    });
+    var calls = 0;
+    using var client = new HttpClient(new DelegateHandler((_, _) =>
+    {
+        calls++;
+        return Task.FromResult(JsonResponse(replies.Dequeue()));
+    }));
+    var api = new Is74ApiClient(new HttpTransport(client, logger));
+    for (var i = 0; i < 6; i++)
+        Assert((await api.RequestConfirmationAsync("9123456789", "device-1")).IsSuccess,
+            "diagnostics changed existing HTTP-success registration behavior");
+    var log = File.ReadAllText(paths.DiagnosticLogFile);
+    Assert(calls == 6 && log.Split("registration.confirmation-response", StringSplitOptions.None).Length == 7,
+        "confirmation diagnostics added requests or lost one summary per response");
+    foreach (var expected in new[] { "auth-type=0 confirm-type=5", "auth-id-present=True", "success-kind=False",
+        "auth-type=String confirm-type=push", "confirm-type=Number", "json=Array", "json=invalid", "confirm-type=Undefined" })
+        Assert(log.Contains(expected, StringComparison.Ordinal), "missing safe confirmation metadata: " + expected);
+    foreach (var secret in new[] { "9123456789", "4321", "1234", "private-auth", "private-token", "private-error", "device-1" })
+        Assert(!log.Contains(secret, StringComparison.Ordinal), "confirmation diagnostics exposed sensitive response/request data");
+    using var otherRequest = new HttpRequestMessage(HttpMethod.Post, "https://api.is74.ru/mobile/auth/check-confirm");
+    using var otherClient = new HttpClient(new DelegateHandler((_, _) => Task.FromResult(JsonResponse("{}"))));
+    await new HttpTransport(otherClient, logger).SendAsync(otherRequest, TimeSpan.FromSeconds(1));
+    Assert(File.ReadAllText(paths.DiagnosticLogFile) == log, "confirmation response logging affected another endpoint");
 }
 
 static async Task TestIs74ApiAsync()

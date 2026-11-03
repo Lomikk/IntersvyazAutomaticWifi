@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net.Http;
+using System.Text.Json;
 
 namespace IS74Wifi.Core;
 
@@ -58,6 +59,7 @@ public sealed class HttpTransport(HttpClient client, DiagnosticLogger? logger = 
             {
                 LogHttpStatus(logger, request, (int)response.StatusCode, clock.Elapsed, headersElapsed.Value, retryAfter);
             }
+            LogConfirmationResponse(logger, request, (int)response.StatusCode, body);
             return HttpCallResult.Success(new HttpResponseData(
                 response.StatusCode,
                 body,
@@ -135,6 +137,55 @@ public sealed class HttpTransport(HttpClient client, DiagnosticLogger? logger = 
 
     private static long Milliseconds(TimeSpan duration) =>
         (long)Math.Max(0, Math.Round(duration.TotalMilliseconds));
+
+    private static void LogConfirmationResponse(
+        DiagnosticLogger? logger, HttpRequestMessage request, int statusCode, string body)
+    {
+        if (logger is null || SafeRoute(request.RequestUri) != "api.get-confirm") return;
+        var summary = "json=invalid";
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+            summary = $"json={root.ValueKind}";
+            if (root.ValueKind == JsonValueKind.Object)
+            {
+                JsonElement Field(string name) => root.EnumerateObject()
+                    .FirstOrDefault(property => string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase)).Value;
+                var authId = Field("authId");
+                // Only small enum IDs or explicitly known channel names may enter
+                // the log. Messages, arbitrary strings, authId and codes never do.
+                summary += $" auth-type={SafeConfirmationType(Field("authType"))}" +
+                    $" confirm-type={SafeConfirmationType(Field("confirmType"))}" +
+                    $" auth-id-present={authId.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(authId.GetString())}" +
+                    $" message-kind={Field("message").ValueKind} error-kind={Field("error").ValueKind}" +
+                    $" success-kind={Field("success").ValueKind}" +
+                    $" data-kind={Field("data").ValueKind} result-kind={Field("result").ValueKind}";
+            }
+        }
+        catch (JsonException) { }
+        logger.Write(DiagnosticLevel.Info, $"registration.confirmation-response httpStatus={statusCode} {summary}");
+    }
+
+    private static string SafeConfirmationType(JsonElement value)
+    {
+        if (value.ValueKind == JsonValueKind.Number && value.TryGetByte(out var number))
+            return number.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (value.ValueKind == JsonValueKind.String)
+        {
+            return value.GetString()?.ToUpperInvariant() switch
+            {
+                "SMS" => "sms",
+                "PUSH" => "push",
+                "CALL" => "call",
+                "VOICE" => "voice",
+                "FLASHCALL" => "flashcall",
+                "IN_APP" => "in_app",
+                _ => "String"
+            };
+        }
+        return value.ValueKind.ToString();
+    }
 
     private static void LogFailure(
         DiagnosticLogger? logger,
