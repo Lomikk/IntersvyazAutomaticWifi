@@ -18,9 +18,33 @@ internal static class AuthorizationFlowContractTests
         await TestWrongWifiStopsBeforeNetworkAsync();
         await TestIgnoredNetworkCheckAllowsAuthorizationAsync();
         await TestAlreadyAuthorizedStopsPollingAsync();
+        await TestUnexpectedStepOne200Async();
         await TestLegacyMutexCanCoexistAsync();
         await TestNamedSemaphoreAcrossThreadsAsync();
         TestProductionSchedules();
+    }
+
+    private static async Task TestUnexpectedStepOne200Async()
+    {
+        using var temp = TestDirectory.Create();
+        var portal = new ImmediatePortal
+        {
+            StepOneResult = CaptivePortalResult<StepOneResponse>.Fail(new CaptivePortalFailure(
+                CaptivePortalFailureKind.HttpStatus, "portal.stepOne", StatusCode: 200,
+                SideEffectMayHaveOccurred: true))
+        };
+        var flow = CreateFlow(temp, new ScriptedPushClient(), portal,
+            new SequenceInternetProbe(false, false), new AlwaysTargetWifi(), pollOffsets: [50, 100]);
+        var result = await flow.RunAsync(Request(AuthorizationAttemptReason.Automatic));
+        Assert(result.Kind == AuthorizationOutcomeKind.UserActionRequired && portal.StepOneCalls == 1 &&
+            portal.StepTwoCalls == 0 && portal.PreparationCalls == 1,
+            "unexpected HTTP 200 must diagnose once without sending another POST");
+        Assert(LoadState(temp).LastResult == "step-one-unexpected-http-200", "HTTP 200 reason was not preserved");
+        Assert(LoadState(temp).AutomaticStepOneAttempts == 1, "diagnostic GET changed the POST budget");
+        var manual = await flow.RunAsync(Request());
+        Assert(manual.Kind == AuthorizationOutcomeKind.UserActionRequired && portal.StepOneCalls == 2 &&
+            portal.PreparationCalls == 3 && portal.PreparedBeforeLastPost,
+            "explicit manual retry must prepare the session before its normal POST");
     }
 
     private static async Task TestEarlyStepTwoDoesNotWaitForStepOneAsync()
@@ -596,6 +620,13 @@ internal static class AuthorizationFlowContractTests
     {
         public int StepOneCalls { get; private set; }
         public int StepTwoCalls { get; private set; }
+        public int PreparationCalls { get; private set; }
+        public bool PreparedBeforeLastPost { get; private set; }
+        public Task PrepareSessionAsync(CancellationToken cancellationToken = default)
+        {
+            PreparationCalls++;
+            return Task.CompletedTask;
+        }
 
         public CaptivePortalResult<StepOneResponse> StepOneResult { get; set; } =
             CaptivePortalResult<StepOneResponse>.Success(new StepOneResponse(
@@ -617,6 +648,7 @@ internal static class AuthorizationFlowContractTests
             CancellationToken cancellationToken = default)
         {
             StepOneCalls++;
+            PreparedBeforeLastPost = PreparationCalls >= 2;
             return Task.FromResult(StepOneResult);
         }
 

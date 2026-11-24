@@ -87,9 +87,20 @@ public sealed class AuthorizationFlow(
             return Outcome(AuthorizationOutcomeKind.Busy);
         }
 
+        var prepareAfterUnexpectedResponse = request.Reason == AuthorizationAttemptReason.Manual &&
+            state.Load().LastResult == "step-one-unexpected-http-200";
         if (request.Reason == AuthorizationAttemptReason.Manual)
         {
             state.ResetAutomaticCycleForManual();
+        }
+
+        // A later independently initiated attempt can reuse the same client's
+        // cookies/session before its one normal POST; no additional POST is issued.
+        if (prepareAfterUnexpectedResponse)
+        {
+            logger.Write(DiagnosticLevel.Info, "authorization.portal-session phase=before-manual-retry");
+            await portal.PrepareSessionAsync(cancellationToken).ConfigureAwait(false);
+            if (cancellationToken.IsCancellationRequested) return Cancel(request.Reason);
         }
 
         var connectClock = Stopwatch.StartNew();
@@ -201,6 +212,12 @@ public sealed class AuthorizationFlow(
                         return Outcome(AuthorizationOutcomeKind.AlreadyAuthorized);
                     }
 
+                    if (IsUnexpectedStepOne200(stepOne))
+                    {
+                        pollCts.Cancel();
+                        return await DiagnoseUnexpectedStepOneAsync(request.Reason, cancellationToken).ConfigureAwait(false);
+                    }
+
                     if (stepOne.Failure is { Kind: CaptivePortalFailureKind.HttpStatus } httpFailure &&
                         httpFailure.StatusCode is { } statusCode &&
                         statusCode != 408 && statusCode < 500)
@@ -264,6 +281,8 @@ public sealed class AuthorizationFlow(
             }
 
             state.ClearPreStepFailure();
+            if (IsUnexpectedStepOne200(stepOne))
+                return await DiagnoseUnexpectedStepOneAsync(request.Reason, cancellationToken).ConfigureAwait(false);
             return HandleNoCode(
                 stepOne,
                 request.Reason,
@@ -392,6 +411,33 @@ public sealed class AuthorizationFlow(
             acceptedAt,
             RetryAfter: null,
             Timing: timing);
+    }
+
+    private static bool IsUnexpectedStepOne200(CaptivePortalResult<StepOneResponse> result) =>
+        result.Failure is { Kind: CaptivePortalFailureKind.HttpStatus, StatusCode: 200 };
+
+    private async Task<AuthorizationOutcome> DiagnoseUnexpectedStepOneAsync(
+        AuthorizationAttemptReason reason, CancellationToken cancellationToken)
+    {
+        logger.Write(DiagnosticLevel.Warn,
+            "authorization.portal-session phase=after-step-one-200 reason=unexpected-http-200 extraPost=False");
+        await portal.PrepareSessionAsync(cancellationToken).ConfigureAwait(false);
+        if (cancellationToken.IsCancellationRequested) return Cancel(reason);
+        var probe = await internet.ProbeAsync(options.InitialInternetProbeTimeout, cancellationToken).ConfigureAwait(false);
+        logger.Write(DiagnosticLevel.Info,
+            $"authorization.portal-session phase=after-probe online={probe.Online} " +
+            $"httpStatus={(int?)probe.StatusCode} failure={probe.FailureKind}");
+        if (cancellationToken.IsCancellationRequested) return Cancel(reason);
+        if (probe.Online)
+        {
+            state.MarkAlreadyAuthorized(reason);
+            return new AuthorizationOutcome(AuthorizationOutcomeKind.AlreadyOnline, true, null, null, null);
+        }
+        // An HTML response is not proof that the previous POST had no side effect.
+        // Never spend another code automatically on this unclassified response.
+        state.MarkUserActionRequired("step-one-unexpected-http-200", reason);
+        logger.Write(DiagnosticLevel.Warn, "authorization.user-action-required reason=step-one-unexpected-http-200");
+        return Outcome(AuthorizationOutcomeKind.UserActionRequired);
     }
 
     private AuthorizationOutcome HandleBaselineFailure(Is74ApiFailure failure, AuthorizationAttemptReason reason)

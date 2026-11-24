@@ -654,7 +654,9 @@ public sealed class AuthorizationTelemetryTrace
     {
         CaptivePortalFailureKind.UnexpectedRedirect => "unexpected_redirect",
         CaptivePortalFailureKind.HttpStatus when failure.StatusCode >= 500 => "http_5xx",
-        CaptivePortalFailureKind.HttpStatus => "http_4xx",
+        CaptivePortalFailureKind.HttpStatus when failure.StatusCode is >= 400 and <= 499 => "http_4xx",
+        // Preserve the existing backend vocabulary; the actual HTTP status is a separate field.
+        CaptivePortalFailureKind.HttpStatus => "internal",
         CaptivePortalFailureKind.Transport => MapTransportFailure(failure.TransportFailure ?? TransportFailureKind.Unexpected),
         _ => "internal"
     };

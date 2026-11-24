@@ -10,6 +10,25 @@ public sealed class CaptivePortalClient(HttpTransport transport) : ICaptivePorta
     private static readonly Uri PortalBase = new("https://w.is74.ru/");
     private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(15);
 
+    public async Task PrepareSessionAsync(CancellationToken cancellationToken = default)
+    {
+        // Use the same bound HTTPS client and cookie container as stepOne.
+        // Do not follow arbitrary redirects or send phone/code in diagnostic GETs.
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var timeout = TimeSpan.FromSeconds(3);
+        using var rootRequest = new HttpRequestMessage(HttpMethod.Get, PortalBase);
+        var root = await transport.SendAsync(rootRequest, timeout, cancellationToken,
+            readBodyOnRedirect: false).ConfigureAwait(false);
+        var remaining = timeout - clock.Elapsed;
+        if (cancellationToken.IsCancellationRequested || remaining <= TimeSpan.Zero ||
+            root.Response is not { } response || !IsRedirect(response.StatusCode) ||
+            !PortalHtmlDiagnostics.IsSafeStepOneRedirect(response.Location)) return;
+
+        using var formRequest = new HttpRequestMessage(HttpMethod.Get, new Uri(PortalBase, "stepOne"));
+        await transport.SendAsync(formRequest, remaining, cancellationToken,
+            readBodyOnRedirect: false).ConfigureAwait(false);
+    }
+
     public async Task<CaptivePortalResult<StepOneResponse>> SendStepOneAsync(
         string phone,
         TimeSpan? timeout = null,

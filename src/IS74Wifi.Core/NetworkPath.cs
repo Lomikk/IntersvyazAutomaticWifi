@@ -39,7 +39,16 @@ public sealed record NetworkPathSnapshot(
         IsPhysicalCandidate && HardwareInterface == true;
 
     public bool CanProbe => IsPhysicalCandidate && IsUp && InterfaceIndex > 0 && SourceIPv4 is not null;
-    public bool CanAutomaticallyAuthorize => IsAutomaticAuthorizationCandidate && CanProbe;
+    public bool CanAutomaticallyAuthorize => IsAutomaticAuthorizationCandidate && CanProbe &&
+        IsUsableAuthorizationAddress(SourceIPv4);
+
+    private static bool IsUsableAuthorizationAddress(IPAddress? address)
+    {
+        if (address is null || address.AddressFamily != AddressFamily.InterNetwork ||
+            address.Equals(IPAddress.Any) || IPAddress.IsLoopback(address)) return false;
+        var bytes = address.GetAddressBytes();
+        return !(bytes[0] == 169 && bytes[1] == 254);
+    }
 
     public NetworkPathIdentity Identity => new(
         AdapterId,

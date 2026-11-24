@@ -749,6 +749,39 @@ static async Task TestCaptivePortalAsync()
         })));
     var skippedBody = await new CaptivePortalClient(new HttpTransport(oversizedRedirectClient)).SendStepOneAsync("9123456789");
     Assert(skippedBody.IsSuccess, "stepOne redirect read an unnecessary oversized response body");
+
+    using var diagnosticTemp = TestDirectory.Create();
+    var diagnosticPaths = new AppPaths(diagnosticTemp.Path);
+    var diagnosticRequests = new List<string>();
+    using var diagnosticClient = new HttpClient(new DelegateHandler((request, _) =>
+    {
+        diagnosticRequests.Add(request.Method.Method + " " + request.RequestUri!.AbsoluteUri);
+        if (request.RequestUri.AbsolutePath == "/")
+            return Task.FromResult(RedirectResponse(HttpStatusCode.Found, "/stepOne"));
+        var response = new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("<title>private-title</title><form><input name='phone' value='9123456789'>" +
+                "<input name='sendPush'>Ошибка: private-message</form>", Encoding.UTF8, "text/html")
+        };
+        response.Headers.TryAddWithoutValidation("Set-Cookie", "session=private-cookie");
+        return Task.FromResult(response);
+    }));
+    var diagnosticPortal = new CaptivePortalClient(new HttpTransport(diagnosticClient, new DiagnosticLogger(diagnosticPaths)));
+    var unexpected200 = await diagnosticPortal.SendStepOneAsync("9123456789");
+    Assert(unexpected200.Failure?.StatusCode == 200, "unexpected HTTP 200 must remain a failure");
+    await diagnosticPortal.PrepareSessionAsync();
+    Assert(diagnosticRequests.SequenceEqual(["POST https://w.is74.ru/stepOne", "GET https://w.is74.ru/", "GET https://w.is74.ru/stepOne"]),
+        "preparation must follow only the known HTTPS form route and must not POST again");
+    var diagnosticLog = File.ReadAllText(diagnosticPaths.DiagnosticLogFile);
+    Assert(diagnosticLog.Contains("phoneField=True") && diagnosticLog.Contains("pushField=True") &&
+        diagnosticLog.Contains("setCookie=True") && diagnosticLog.Contains("errorMarker=True"), "missing safe diagnostic markers");
+    Assert(!diagnosticLog.Contains("private-") && !diagnosticLog.Contains("9123456789"), "portal diagnostics exposed private content");
+    using var foreignClient = new HttpClient(new DelegateHandler((request, _) =>
+    {
+        Assert(request.RequestUri!.AbsoluteUri == "https://w.is74.ru/", "untrusted diagnostic redirect followed");
+        return Task.FromResult(RedirectResponse(HttpStatusCode.Found, "https://example.test/stepOne?secret=x"));
+    }));
+    await new CaptivePortalClient(new HttpTransport(foreignClient)).PrepareSessionAsync();
 }
 
 static HttpResponseMessage RedirectResponse(HttpStatusCode status, string location)

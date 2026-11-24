@@ -60,6 +60,7 @@ public sealed class HttpTransport(HttpClient client, DiagnosticLogger? logger = 
                 LogHttpStatus(logger, request, (int)response.StatusCode, clock.Elapsed, headersElapsed.Value, retryAfter);
             }
             LogConfirmationResponse(logger, request, (int)response.StatusCode, body);
+            LogPortalDiagnostic(logger, request, response, body, clock.Elapsed);
             return HttpCallResult.Success(new HttpResponseData(
                 response.StatusCode,
                 body,
@@ -128,6 +129,7 @@ public sealed class HttpTransport(HttpClient client, DiagnosticLogger? logger = 
             ("api.is74.ru", "/mobile/auth/get-token") => "api.get-token",
             ("api.is74.ru", "/mobile/pushtoken/add-with-device-id") => "api.device-metadata",
             ("api.is74.ru", "/mobile/pushmessages") => "api.pushmessages",
+            ("w.is74.ru", "/") => "portal.root",
             ("w.is74.ru", "/stepOne") => "portal.stepOne",
             ("w.is74.ru", "/stepTwo") => "portal.stepTwo",
             ("online.susu.ru", "/") => "internet.probe",
@@ -137,6 +139,24 @@ public sealed class HttpTransport(HttpClient client, DiagnosticLogger? logger = 
 
     private static long Milliseconds(TimeSpan duration) =>
         (long)Math.Max(0, Math.Round(duration.TotalMilliseconds));
+
+    private static void LogPortalDiagnostic(DiagnosticLogger? logger, HttpRequestMessage request,
+        HttpResponseMessage response, string body, TimeSpan elapsed)
+    {
+        if (logger is null) return;
+        var route = SafeRoute(request.RequestUri);
+        var status = (int)response.StatusCode;
+        var post200 = request.Method == HttpMethod.Post && route == "portal.stepOne" && status == 200;
+        var diagnosticGet = request.Method == HttpMethod.Get && route is ("portal.root" or "portal.stepOne");
+        if (!post200 && !diagnosticGet) return;
+        var html = string.Equals(response.Content.Headers.ContentType?.MediaType, "text/html", StringComparison.OrdinalIgnoreCase);
+        logger.Write(DiagnosticLevel.Info,
+            $"portal.response-diagnostic method={request.Method.Method} route={route} httpStatus={status} " +
+            $"location={PortalHtmlDiagnostics.LocationKind(response.Headers.Location)} html={html} " +
+            $"contentLength={response.Content.Headers.ContentLength?.ToString() ?? "none"} " +
+            $"setCookie={response.Headers.Contains("Set-Cookie")} elapsedMs={Milliseconds(elapsed)} " +
+            PortalHtmlDiagnostics.Summarize(body));
+    }
 
     private static void LogConfirmationResponse(
         DiagnosticLogger? logger, HttpRequestMessage request, int statusCode, string body)

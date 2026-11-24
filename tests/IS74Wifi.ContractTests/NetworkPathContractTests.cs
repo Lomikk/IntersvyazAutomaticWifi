@@ -73,6 +73,9 @@ internal static class NetworkPathContractTests
             "VPN adapter was accepted as a physical authorization path");
         Assert(!NetworkPathSnapshot.FromAdapter(disconnected).CanProbe,
             "disconnected/no-IPv4 path must not be probeable");
+        Assert(!(campusPath with { SourceIPv4 = IPAddress.Parse("169.254.107.139"), GatewayIPv4 = null }).CanAutomaticallyAuthorize,
+            "APIPA path must not be selected for manual or automatic authorization");
+        Assert(campusPath.CanAutomaticallyAuthorize, "valid DHCP path must remain authorizable");
 
         var routeResolver = new SystemNetworkRouteResolver(_ => IPAddress.Parse("10.72.2.153"));
         var selected = routeResolver.Resolve(IPAddress.Parse("10.100.12.18"), all);

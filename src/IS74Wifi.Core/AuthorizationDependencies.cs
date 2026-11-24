@@ -25,6 +25,9 @@ public interface IIs74PushClient
 
 public interface ICaptivePortalClient
 {
+    // Read-only, bounded diagnostic preparation; scripted clients may omit it.
+    Task PrepareSessionAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
     Task<CaptivePortalResult<StepOneResponse>> SendStepOneAsync(
         string phone,
         TimeSpan? timeout = null,
