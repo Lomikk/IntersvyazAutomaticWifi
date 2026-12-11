@@ -24,6 +24,7 @@ public sealed record PhysicalAdapter(
     public IPAddress? GatewayIPv4 { get; init; }
     public bool? HardwareInterface { get; init; }
     public bool? ConnectorPresent { get; init; }
+    public bool? DhcpEnabled { get; init; }
 }
 
 public static class PhysicalAdapterSelection
@@ -115,11 +116,14 @@ public static class PhysicalAdapterSelection
             {
                 var properties = network.GetIPProperties();
                 var ipv4 = properties.UnicastAddresses
+                    .Where(address => address.Address.AddressFamily == AddressFamily.InterNetwork &&
+                        !IPAddress.IsLoopback(address.Address) && !address.Address.Equals(IPAddress.Any) &&
+                        address.DuplicateAddressDetectionState is DuplicateAddressDetectionState.Preferred or DuplicateAddressDetectionState.Deprecated)
                     .Select(address => address.Address)
-                    .FirstOrDefault(address => address.AddressFamily == AddressFamily.InterNetwork &&
-                                               !IPAddress.IsLoopback(address) &&
-                                               !address.Equals(IPAddress.Any));
-                var index = properties.GetIPv4Properties()?.Index ?? 0;
+                    .OrderByDescending(NetworkPathSnapshot.IsUsableAuthorizationAddress)
+                    .FirstOrDefault();
+                var ipv4Properties = properties.GetIPv4Properties();
+                var index = ipv4Properties?.Index ?? 0;
                 var dns = properties.DnsAddresses
                     .Where(address => address.AddressFamily == AddressFamily.InterNetwork &&
                                       !IPAddress.IsLoopback(address) &&
@@ -136,6 +140,15 @@ public static class PhysicalAdapterSelection
                 if (Guid.TryParse(network.Id, out var guid))
                 {
                     ssidsByAdapter.TryGetValue(guid, out ssid);
+                    if (network.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 &&
+                        network.OperationalStatus == OperationalStatus.Up &&
+                        (string.IsNullOrWhiteSpace(ssid) || !NetworkPathSnapshot.IsUsableAuthorizationAddress(ipv4)))
+                    {
+                        // Prefer the actual association during DHCP settling.
+                        // If WLAN access is denied, keep the advisory profile for
+                        // display; WindowsDhcpRenewal requires native confirmation.
+                        ssid = WindowsAssociatedSsid.Read(guid) ?? ssid;
+                    }
                 }
                 var hasHardwareSignal = WindowsInterfaceHardware.TryGet(index, out var hardwareInterface, out var connectorPresent);
                 var looksVirtual = LooksVirtual(network.NetworkInterfaceType, network.Name, network.Description, index);
@@ -145,7 +158,8 @@ public static class PhysicalAdapterSelection
                 {
                     GatewayIPv4 = gatewayAddress,
                     HardwareInterface = hasHardwareSignal ? hardwareInterface : null,
-                    ConnectorPresent = hasHardwareSignal ? connectorPresent : null
+                    ConnectorPresent = hasHardwareSignal ? connectorPresent : null,
+                    DhcpEnabled = ipv4Properties?.IsDhcpEnabled
                 });
             }
             catch (NetworkInformationException)

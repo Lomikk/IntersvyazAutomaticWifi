@@ -26,7 +26,8 @@ public sealed record NetworkPathSnapshot(
     string? Ssid,
     bool LooksVirtual,
     bool? HardwareInterface = null,
-    bool? ConnectorPresent = null)
+    bool? ConnectorPresent = null,
+    bool? DhcpEnabled = null)
 {
     public bool IsWifi => InterfaceType == NetworkInterfaceType.Wireless80211;
     public bool IsPhysicalCandidate =>
@@ -42,7 +43,12 @@ public sealed record NetworkPathSnapshot(
     public bool CanAutomaticallyAuthorize => IsAutomaticAuthorizationCandidate && CanProbe &&
         IsUsableAuthorizationAddress(SourceIPv4);
 
-    private static bool IsUsableAuthorizationAddress(IPAddress? address)
+    public bool WaitingForIPv4 => IsAutomaticAuthorizationCandidate && IsUp && InterfaceIndex > 0 &&
+        !IsUsableAuthorizationAddress(SourceIPv4);
+    public bool NeedsDhcpRecovery => WaitingForIPv4 && IsWifi && DhcpEnabled == true &&
+        AuthorizationConnectionSelection.IsValidSsid(Ssid);
+
+    internal static bool IsUsableAuthorizationAddress(IPAddress? address)
     {
         if (address is null || address.AddressFamily != AddressFamily.InterNetwork ||
             address.Equals(IPAddress.Any) || IPAddress.IsLoopback(address)) return false;
@@ -86,7 +92,8 @@ public sealed record NetworkPathSnapshot(
         {
             GatewayIPv4 = GatewayIPv4,
             HardwareInterface = HardwareInterface,
-            ConnectorPresent = ConnectorPresent
+            ConnectorPresent = ConnectorPresent,
+            DhcpEnabled = DhcpEnabled
         };
     }
 
@@ -102,7 +109,8 @@ public sealed record NetworkPathSnapshot(
         adapter.Ssid,
         adapter.LooksVirtual,
         adapter.HardwareInterface,
-        adapter.ConnectorPresent);
+        adapter.ConnectorPresent,
+        adapter.DhcpEnabled);
 
     internal static string CreateNetworkDiscriminator(bool isWifi, string? ssid, IPAddress? gateway)
     {

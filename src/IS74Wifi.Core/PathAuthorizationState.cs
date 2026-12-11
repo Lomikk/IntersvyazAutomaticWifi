@@ -12,7 +12,9 @@ public enum PathAuthorizationStatus
     Captive = 2,
     Unreachable = 3,
     Ambiguous = 4,
-    Disconnected = 5
+    Disconnected = 5,
+    // Presentation-only: never persisted as an authorization outcome.
+    WaitingForIPv4 = 6
 }
 
 public sealed record PathAuthorizationState

@@ -227,7 +227,10 @@ internal sealed class ApplicationRuntime : IDisposable
             preferredPathResolver: preferredPath,
             telemetry: pathTelemetryRecorder,
             isVpnActive: NetworkVpnDetector.IsActive,
-            readConnectivityLevels: WindowsNetworkConnectivity.ReadAdapterLevels);
+            readConnectivityLevels: WindowsNetworkConnectivity.ReadAdapterLevels,
+            dhcpRecovery: settings.ConnectionSelectionPending ? null : new DhcpRecoveryCoordinator(
+                pathEnumerator.EnumerateAutomaticCandidates,
+                path => WindowsDhcpRenewal.Renew(path, pathEnumerator.EnumerateAutomaticCandidates), logger));
         var agent = new AgentService(
             secrets,
             deviceIdentity,

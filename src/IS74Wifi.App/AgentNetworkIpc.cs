@@ -58,7 +58,7 @@ internal sealed class AgentNetworkOperations(
         using var crossProcessGate = await AgentNetworkOperationGate.AcquireAsync(cancellationToken).ConfigureAwait(false);
         var paths = new NetworkPathEnumerator(selection: app.Settings.AuthorizationConnections,
                 selectionPending: app.Settings.ConnectionSelectionPending).EnumerateAutomaticCandidates()
-            .Where(path => path.CanProbe).ToArray();
+            .Where(path => path.CanAutomaticallyAuthorize).ToArray();
         if (paths.Length == 0) throw new InvalidOperationException("Нет активного подключения из выбранного списка.");
         return await RunAndCaptureAsync(async () =>
         {
@@ -169,7 +169,7 @@ internal sealed class AgentNetworkOperations(
         var adapters = PhysicalAdapterSelection.Enumerate();
         var paths = adapters
             .Select(NetworkPathSnapshot.FromAdapter)
-            .Where(path => path.IsAutomaticAuthorizationCandidate && path.CanAutomaticallyAuthorize &&
+            .Where(path => path.IsAutomaticAuthorizationCandidate && (path.CanAutomaticallyAuthorize || path.WaitingForIPv4) &&
                 app.Settings.AuthorizationConnections!.Allows(path, app.Settings.ConnectionSelectionPending))
             .GroupBy(path => path.Identity)
             .Select(group => group.First())
@@ -183,19 +183,19 @@ internal sealed class AgentNetworkOperations(
             .ThenBy(path => path.Ssid ?? path.Name, StringComparer.OrdinalIgnoreCase)
             .Select(path =>
             {
-                var pathState = state.Paths.FirstOrDefault(item => SameIdentity(item.Identity, path.Identity));
+                var pathState = path.WaitingForIPv4 ? null : state.Paths.FirstOrDefault(item => SameIdentity(item.Identity, path.Identity));
                 return new AgentNetworkPathSnapshot(
                     Name: path.IsWifi ? $"Wi-Fi · {path.Ssid ?? path.Name}" : path.Name,
                     Ssid: path.Ssid,
                     InterfaceIndex: path.InterfaceIndex,
                     SourceIPv4: path.SourceIPv4?.ToString(),
                     GatewayIPv4: path.GatewayIPv4?.ToString(),
-                    Status: pathState?.Status ?? PathAuthorizationStatus.Unknown,
+                    Status: path.WaitingForIPv4 ? PathAuthorizationStatus.WaitingForIPv4 : pathState?.Status ?? PathAuthorizationStatus.Unknown,
                     Preferred: preferred is not null && SameIdentity(path.Identity, preferred),
                     ExpectedExpiryUtc: pathState?.ExpectedExpiryUtc,
                     LastResult: pathState?.LastResult,
                     LastAttemptUtc: pathState?.LastAttemptUtc,
-                    NextCheckUtc: PathAuthorizationSchedule.GetNextCheckUtc(
+                    NextCheckUtc: path.WaitingForIPv4 ? null : PathAuthorizationSchedule.GetNextCheckUtc(
                         pathState,
                         path,
                         app.Settings,

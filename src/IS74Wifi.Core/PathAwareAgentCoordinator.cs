@@ -27,7 +27,8 @@ public sealed class PathAwareAgentCoordinator(
     NetworkPathTelemetryRecorder? telemetry = null,
     Func<bool>? isVpnActive = null,
     Func<TimeSpan, CancellationToken, Task>? delayAsync = null,
-    Func<IReadOnlyDictionary<string, int>?>? readConnectivityLevels = null)
+    Func<IReadOnlyDictionary<string, int>?>? readConnectivityLevels = null,
+    DhcpRecoveryCoordinator? dhcpRecovery = null)
 {
     private static readonly TimeSpan NoPathRecheck = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan InitialProbeTimeout = TimeSpan.FromSeconds(2);
@@ -49,7 +50,7 @@ public sealed class PathAwareAgentCoordinator(
         var current = CurrentPaths();
         if (current.Count == 0)
         {
-            return NoPathRecheck;
+            return dhcpRecovery?.GetDelay() is { } recoveryDelay ? Clamp(Min(NoPathRecheck, recoveryDelay)) : NoPathRecheck;
         }
 
         var delay = PathAuthorizationSchedule.MaximumWait;
@@ -63,11 +64,13 @@ public sealed class PathAwareAgentCoordinator(
 
             delay = Min(delay, PathAuthorizationSchedule.GetDelay(existing, path, settings, now));
         }
-        return Clamp(delay);
+        return Clamp(Min(delay, dhcpRecovery?.GetDelay() ?? delay));
     }
 
     public bool CanUploadTelemetry()
     {
+        // A telemetry request can take ten seconds; do not delay an imminent DHCP attempt.
+        if (dhcpRecovery?.GetDelay() is { } recoveryDelay && recoveryDelay <= TimeSpan.FromSeconds(10)) return false;
         var now = clock.GetUtcNow();
         var currentIds = CurrentPaths().Select(path => path.Identity).ToArray();
         foreach (var pathState in state.Load().Paths)
@@ -102,9 +105,11 @@ public sealed class PathAwareAgentCoordinator(
         }
 
         var now = clock.GetUtcNow();
+        var paths = enumeratePaths();
+        dhcpRecovery?.Observe(paths, cancellationToken);
         var changeReasons = (NetworkChangeReason)Interlocked.Exchange(ref connectivityChangePending, 0);
         var connectivityChanged = changeReasons != 0;
-        var current = CurrentPaths();
+        var current = CurrentPaths(paths);
         state.MarkMissingAsDisconnected(current.Select(path => path.Identity).ToArray());
         if (current.Count == 0)
         {
@@ -540,8 +545,8 @@ public sealed class PathAwareAgentCoordinator(
         bool SettlingRetryUsed,
         double DurationMs);
 
-    private IReadOnlyList<NetworkPathSnapshot> CurrentPaths() =>
-        enumeratePaths()
+    private IReadOnlyList<NetworkPathSnapshot> CurrentPaths(IReadOnlyList<NetworkPathSnapshot>? observed = null) =>
+        (observed ?? enumeratePaths())
             .Where(path => path.CanAutomaticallyAuthorize)
             .GroupBy(path => path.Identity)
             .Select(group => group.First())

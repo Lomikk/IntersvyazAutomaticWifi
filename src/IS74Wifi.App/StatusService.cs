@@ -381,6 +381,7 @@ internal sealed class StatusService
         PathAuthorizationStatus.Unreachable => "сбой проверки (HTTP-ответ не получен)",
         PathAuthorizationStatus.Ambiguous => "состояние неясно",
         PathAuthorizationStatus.Disconnected => "отключён",
+        PathAuthorizationStatus.WaitingForIPv4 => "ожидание IPv4 (сетевой путь ещё недоступен)",
         _ => "ещё не проверен"
     };
 

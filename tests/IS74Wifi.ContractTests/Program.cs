@@ -31,6 +31,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("direct-network-adapter", DirectNetworkContractTests.RunAsync),
     ("authorization-connections", AuthorizationConnectionsContractTests.RunAsync),
     ("network-path-foundation", NetworkPathContractTests.RunAsync),
+    ("dhcp-recovery", DhcpRecoveryContractTests.RunAsync),
     ("path-authorization-state", PathAuthorizationStateContractTests.RunAsync),
     ("path-aware-agent", PathAwareAgentContractTests.RunAsync),
     ("path-edge-watch", PathEdgeWatchContractTests.RunAsync),

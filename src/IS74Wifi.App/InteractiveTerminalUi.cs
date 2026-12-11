@@ -1917,6 +1917,7 @@ internal sealed partial class InteractiveTerminalUi
             PathAuthorizationStatus.Unreachable => ("сбой проверки", timerText, Palette.Warning, Palette.Dim),
             PathAuthorizationStatus.Ambiguous => ("неясно", timerText, Palette.Highlight, Palette.Dim),
             PathAuthorizationStatus.Disconnected => ("отключён", timerText, Palette.Dim, Palette.Dim),
+            PathAuthorizationStatus.WaitingForIPv4 => ("ожидание IP", "—", Palette.Warning, Palette.Dim),
             _ => ("проверка...", timerText, Palette.Dim, Palette.Dim)
         };
     }
